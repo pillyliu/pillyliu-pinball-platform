@@ -44,6 +44,7 @@ export type LibraryGame = {
   slug: string;
   primaryImageUrl: string | null;
   primaryImageLargeUrl: string | null;
+  officialBackglassAlternates?: OfficialBackglassArtwork[];
   backglassOverrideUrls?: string[];
   backglassThumbnailUrl?: string | null;
   backglassFullscreenUrl?: string | null;
@@ -278,7 +279,19 @@ type MachineRecord = {
   opdbManufactureDate: string | null;
 };
 
+export type OfficialBackglassArtwork = {
+  artworkId: string;
+  designName?: string;
+  manufacturer?: string;
+  sourceNote?: string;
+  sourceUrl?: string;
+  sourcePageUrl?: string;
+  backglassLocalPath?: string | null;
+  backglassWebLocalPath1400?: string | null;
+};
+
 type BackglassAssetRecord = {
+  officialAlternates?: OfficialBackglassArtwork[];
   sourceOpdbMachineId: string;
   coveredAliasIds?: string[];
   backglassLocalPath?: string | null;
@@ -1621,6 +1634,11 @@ function buildLibraryGame(
     manufacturer: normalizedOptionalString(machine.manufacturerName),
     year: machine.year,
     slug: machine.practiceIdentity,
+    officialBackglassAlternates: backglassOverride?.sourceOpdbMachineId === requestedId
+      ? (backglassOverride.officialAlternates ?? []).map((slot) => ({ ...slot,
+          backglassLocalPath: resolveLibraryUrl(slot.backglassLocalPath),
+          backglassWebLocalPath1400: resolveLibraryUrl(slot.backglassWebLocalPath1400),
+        })).filter((slot) => slot.backglassWebLocalPath1400 || slot.backglassLocalPath) : [],
     backglassThumbnailUrl: resolveLibraryUrl(backglassOverride?.backglassWebLocalPath700),
     backglassFullscreenUrl: resolveLibraryUrl(backglassOverride?.backglassLocalPath),
     backglassOverrideUrls: dedupeResolvedUrls([

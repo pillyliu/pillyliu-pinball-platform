@@ -53,10 +53,39 @@ function allowedHosts(provider: SupportedProvider): string[] {
   }
 }
 
+function isPapaMirrorUrl(url: URL): boolean {
+  return url.hostname === "data.pinprof.com" && url.protocol === "https:"
+    && !url.username && !url.password && !url.port
+    && /^\/pinball\/source-mirrors\/papa\/[A-Za-z0-9_-]+\.(html|txt)$/.test(url.pathname);
+}
+
+async function papaOriginalPage(deliveryUrl: string): Promise<string | null> {
+  if (!isPapaMirrorUrl(new URL(deliveryUrl))) return null;
+  try {
+    const response = await fetch("https://data.pinprof.com/pinball/data/rulesheet_assets.json");
+    if (!response.ok) return null;
+    const catalog = await response.json() as {
+      records?: Array<{ provider: string; url: string; sourceUrl: string; isActive: boolean; isHidden: boolean }>;
+    };
+    const record = catalog.records?.find((entry) =>
+      entry.provider === "papa" && entry.url === deliveryUrl && entry.isActive && !entry.isHidden,
+    );
+    if (!record?.sourceUrl) return null;
+    const source = new URL(record.sourceUrl);
+    return source.protocol === "https:" && ["pinball.org", "www.pinball.org"].includes(source.hostname)
+      && source.pathname.startsWith("/rules/") ? source.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 function validateProviderUrl(provider: SupportedProvider, rawUrl: string): string | null {
   try {
     const parsed = new URL(rawUrl);
     const host = parsed.hostname.toLowerCase();
+    if (provider === "papa" && host === "data.pinprof.com") {
+      return isPapaMirrorUrl(parsed) ? parsed.toString() : null;
+    }
     return allowedHosts(provider).some((suffix) => host === suffix || (!["prs", "jlp"].includes(provider) && host.endsWith(`.${suffix}`)))
       ? parsed.toString()
       : null;
@@ -100,10 +129,13 @@ async function httpFetch(url: string): Promise<{ text: string; finalUrl: string;
   if (!response.ok) {
     throw new Error(`Remote fetch failed with status ${response.status}`);
   }
+  const mimeType = response.headers.get("content-type") ?? "";
   return {
-    text: await response.text(),
+    text: /charset=windows-1252/i.test(mimeType)
+      ? new TextDecoder("windows-1252").decode(await response.arrayBuffer())
+      : await response.text(),
     finalUrl: response.url || url,
-    mimeType: response.headers.get("content-type") ?? "",
+    mimeType,
   };
 }
 
@@ -473,8 +505,9 @@ async function renderRulesheet(
   }
 
   const body = rebaseRelativeHtmlUrls(cleanupLegacyHtml(fetched.text, fetched.mimeType, provider), fetched.finalUrl);
+  const originalPage = provider === "papa" ? await papaOriginalPage(rawUrl) : null;
   return {
-    body: `${attributionHtml(provider, fetched.finalUrl, null)}\n\n<div class="pinball-rulesheet remote-rulesheet legacy-rulesheet">\n${body}\n</div>`,
+    body: `${attributionHtml(provider, originalPage ?? fetched.finalUrl, null)}\n\n<div class="pinball-rulesheet remote-rulesheet legacy-rulesheet">\n${body}\n</div>`,
     sourceUrl: fetched.finalUrl,
   };
 }

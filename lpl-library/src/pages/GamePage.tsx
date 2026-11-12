@@ -240,7 +240,12 @@ export default function GamePage() {
     return parts.join(" • ");
   }, [game]);
 
-  const artworkCandidates = useMemo(() => (game ? detailArtworkCandidates(game) : []), [game]);
+  const [artworkSelection, setArtworkSelection] = useState<{ gameId: string; artworkId: string } | null>(null);
+  const alternateArt = game?.routeId === artworkSelection?.gameId
+    ? game?.officialBackglassAlternates?.find((slot) => slot.artworkId === artworkSelection?.artworkId) : undefined;
+  const artworkCandidates = alternateArt
+    ? [alternateArt.backglassWebLocalPath1400, alternateArt.backglassLocalPath].filter((url): url is string => Boolean(url))
+    : game ? detailArtworkCandidates(game) : [];
   const livePlayfieldStatus = useMemo(() => {
     if (!game?.practiceIdentity) return null;
     if (livePlayfieldState.key !== game.practiceIdentity) return null;
@@ -301,8 +306,9 @@ export default function GamePage() {
           <Panel className="overflow-hidden">
             <div className="aspect-[4/3] bg-neutral-900">
               {artworkCandidates.length ? (
-                <a href={fullscreenBackglassUrl(game) ?? artworkCandidates[0]} target="_blank" rel="noopener noreferrer" aria-label={`View ${game.name} backglass full size`} className="block h-full w-full">
+                <a href={alternateArt?.backglassLocalPath ?? fullscreenBackglassUrl(game) ?? artworkCandidates[0]} target="_blank" rel="noopener noreferrer" aria-label={`View ${game.name} backglass full size`} className="block h-full w-full">
                 <img
+                  key={alternateArt?.artworkId ?? "default"}
                   src={artworkCandidates[0]}
                   data-fallback-idx={0}
                   alt={`${game.name} backglass`}
@@ -324,6 +330,18 @@ export default function GamePage() {
               )}
             </div>
 
+            {!!game.officialBackglassAlternates?.length && (
+              <div className="flex flex-wrap gap-2 px-4 py-3" role="group" aria-label="Backglass artwork">
+                <button type="button" className={`${SUBTLE_BUTTON_CLASS} min-h-11 aria-pressed:ring-2 aria-pressed:ring-sky-400`} aria-pressed={!alternateArt} onClick={() => setArtworkSelection(null)}>{game.variant || "Original"}</button>
+                {game.officialBackglassAlternates.map((slot, index, slots) => (
+                  <button key={slot.artworkId} type="button" className={`${SUBTLE_BUTTON_CLASS} min-h-11 aria-pressed:ring-2 aria-pressed:ring-sky-400`} aria-pressed={alternateArt?.artworkId === slot.artworkId}
+                    onClick={() => setArtworkSelection({ gameId: game.routeId, artworkId: slot.artworkId })}>
+                    {slots.length === 1 ? "Alt" : `Alt ${index + 1}`}
+                  </button>
+                ))}
+                {alternateArt && <p className="w-full text-sm text-neutral-400">{[alternateArt.designName, alternateArt.manufacturer, alternateArt.sourceNote, alternateArt.sourcePageUrl ?? alternateArt.sourceUrl].filter(Boolean).join(" · ")}</p>}
+              </div>
+            )}
             <div className="space-y-2 px-4 py-3">
               <ResourceRow title="Rulesheet">
                 {rulesheetLinks.length ? (

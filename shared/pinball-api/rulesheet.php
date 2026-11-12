@@ -43,6 +43,39 @@ function normalize_provider(?string $value): ?string
     return in_array($provider, ['tf', 'pp', 'papa', 'bob'], true) ? $provider : null;
 }
 
+function is_papa_mirror_url(string $url): bool
+{
+    $parts = parse_url($url);
+    return strtolower($parts['scheme'] ?? '') === 'https'
+        && strtolower($parts['host'] ?? '') === 'data.pinprof.com'
+        && !isset($parts['user'])
+        && ($parts['port'] ?? 443) === 443
+        && preg_match('~\A/pinball/source-mirrors/papa/[A-Za-z0-9_-]+\.(html|txt)\z~', $parts['path'] ?? '') === 1;
+}
+
+function papa_original_page(string $deliveryUrl): ?string
+{
+    if (!is_papa_mirror_url($deliveryUrl)) {
+        return null;
+    }
+    $catalogPath = __DIR__ . '/../data/rulesheet_assets.json';
+    $catalog = is_readable($catalogPath) ? json_decode((string) file_get_contents($catalogPath), true) : null;
+    foreach ($catalog['records'] ?? [] as $record) {
+        if (($record['provider'] ?? null) !== 'papa' || ($record['url'] ?? null) !== $deliveryUrl
+            || empty($record['isActive']) || !empty($record['isHidden'])) {
+            continue;
+        }
+        $source = normalize_string($record['sourceUrl'] ?? null);
+        $parts = $source === null ? [] : parse_url($source);
+        if (($parts['scheme'] ?? '') === 'https'
+            && in_array(strtolower($parts['host'] ?? ''), ['pinball.org', 'www.pinball.org'], true)
+            && str_starts_with($parts['path'] ?? '', '/rules/')) {
+            return $source;
+        }
+    }
+    return null;
+}
+
 function validate_provider_url(string $provider, string $rawUrl): ?string
 {
     if (!filter_var($rawUrl, FILTER_VALIDATE_URL)) {
@@ -51,6 +84,9 @@ function validate_provider_url(string $provider, string $rawUrl): ?string
     $host = strtolower((string) parse_url($rawUrl, PHP_URL_HOST));
     if ($host === '') {
         return null;
+    }
+    if ($provider === 'papa' && $host === 'data.pinprof.com') {
+        return is_papa_mirror_url($rawUrl) ? $rawUrl : null;
     }
 
     $allowed = match ($provider) {
@@ -527,6 +563,9 @@ function render_rulesheet(string $provider, string $rawUrl, ?string $legacyTiltU
     }
 
     $fetched = http_fetch($provider === 'bob' ? legacy_fetch_url($provider, $rawUrl) : $rawUrl);
+    if ($provider === 'papa' && stripos($fetched['mime_type'], 'charset=windows-1252') !== false) {
+        $fetched['text'] = iconv('Windows-1252', 'UTF-8', $fetched['text']) ?: $fetched['text'];
+    }
     if ($provider === 'jlp') {
         $card = cleanup_pinball_cards_html($fetched['text'], $fetched['final_url']);
         return [
@@ -566,8 +605,9 @@ function render_rulesheet(string $provider, string $rawUrl, ?string $legacyTiltU
     }
 
     $body = rebase_relative_html_urls(cleanup_legacy_html($fetched['text'], $fetched['mime_type'], $provider), $fetched['final_url']);
+    $originalPage = $provider === 'papa' ? papa_original_page($rawUrl) : null;
     return [
-        'body' => attribution_html($provider, $fetched['final_url'], null) .
+        'body' => attribution_html($provider, $originalPage ?? $fetched['final_url'], null) .
             "\n\n" .
             '<div class="pinball-rulesheet remote-rulesheet legacy-rulesheet">' . "\n" .
             $body . "\n" .
