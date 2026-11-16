@@ -41,8 +41,10 @@ try {
     $bad = request('32345678-abcd-4abc-8abc-123456789012'); $bad->photo_jpeg_base64 = base64_encode('not-an-image');
     expectProblem('INVALID_PHOTO', fn() => $store->submit($bad));
     check(!is_dir($root . '/reports/' . $bad->submission_id), 'Failed photo left accepted report'); $tests++;
-    for ($n = 0; $n < 12; $n++) $store->rateLimit('test-client', 1000);
-    expectProblem('RATE_LIMITED', fn() => $store->rateLimit('test-client', 1000));
+    // One Model Check run sends 16 model results in quick succession.
+    for ($n = 0; $n < 16; $n++) $store->rateLimit('test-client', 1000);
+    expectProblem('RATE_LIMITED', fn() => $store->rateLimit('test-client', 1059));
+    $store->rateLimit('test-client', 1060);
     foreach (glob($root . '/rate/*') as $file) check(!str_contains(file_get_contents($file), 'test-client'), 'Raw client address saved'); $tests++;
     check($store->expire(1000 + ReportStore::RETENTION_SECONDS) === 1, 'First report did not expire');
     check(!is_dir($root . '/reports/' . $first['report_id']), 'Expired report survives');

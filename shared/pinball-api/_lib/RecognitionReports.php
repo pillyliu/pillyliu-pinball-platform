@@ -70,7 +70,7 @@ final class ReportStore {
         try {
             $state = json_decode(stream_get_contents($lock), true) ?: ['day' => 0, 'minute' => 0, 'minute_at' => $now];
             if ($now - $state['minute_at'] >= 60) { $state['minute'] = 0; $state['minute_at'] = $now; }
-            if ($state['day'] >= 100 || $state['minute'] >= 12) throw new ReportProblem('RATE_LIMITED', 429);
+            if ($state['day'] >= 100 || $state['minute'] >= 16) throw new ReportProblem('RATE_LIMITED', 429);
             $state['day']++; $state['minute']++;
             rewind($lock); ftruncate($lock, 0); self::writeHandle($lock, json_encode($state, JSON_THROW_ON_ERROR));
         } finally { flock($lock, LOCK_UN); fclose($lock); }

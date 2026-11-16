@@ -25,7 +25,7 @@ The full local payload is unaffected. Report-time device measurements are marked
 
 An hourly cron invokes `expire` and deletes reports, photos, descriptions, and email addresses once 90 days old. Submissions also trigger expiry. Daily HMAC rate buckets expire after two days; raw IP addresses are not written into report JSON. Existing hosting/security logs are separate. Only verified Cloudflare peers can supply the client-IP header.
 
-Limits: 7.5 MB request, 512 KB filtered diagnostics, 4.5 MB input JPEG, 4,000 description characters, 254 email bytes; 12 requests/minute and 100/day per daily network HMAC. The store stops accepting reports at its 5 GB quota or below 250 MB free disk. No embedded client secret is required. App-side photo processing caps the longest edge at 3,072 pixels.
+Limits: 7.5 MB request, 512 KB filtered diagnostics, 4.5 MB input JPEG, 4,000 description characters, 254 email bytes; 16 requests/minute and 100/day per daily network HMAC. The store stops accepting reports at its 5 GB quota or below 250 MB free disk. No embedded client secret is required. App-side photo processing caps the longest edge at 3,072 pixels.
 
 ## Deployment and validation
 
