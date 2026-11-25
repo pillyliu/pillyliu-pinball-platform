@@ -624,6 +624,19 @@ publish_pinball_to_r2() {
       --checkers 16
   fi
 
+  # Keep the previous origin manifest live until the public display URLs match.
+  # A retry after a failed purge or hash check therefore verifies the same delta.
+  local previous_manifest="${PINBALL_STAGE_DIR}/previous-r2-cache-manifest.json"
+  local existing_manifest
+  existing_manifest="$("${RCLONE_BIN}" lsf "${remote_path}/" --max-depth 1 --files-only --include '/cache-manifest.json')"
+  if [[ -n "$existing_manifest" ]]; then
+    "${RCLONE_BIN}" cat "${remote_path}/cache-manifest.json" > "$previous_manifest"
+  else
+    printf '%s\n' '{"files":{}}' > "$previous_manifest"
+  fi
+  python3 "${ROOT_DIR}/tools/refresh-backglass-cache.py" \
+    "$source_dir" "$previous_manifest" "${R2_PUBLIC_BASE_URL}" "${R2_CLOUDFLARE_ZONE:-pinprof.com}"
+
   echo "Publishing R2 update log..."
   "${RCLONE_BIN}" copyto \
     "${source_dir}/cache-update-log.json" \

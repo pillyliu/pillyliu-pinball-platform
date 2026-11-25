@@ -186,6 +186,7 @@ type VideoAssetRecord = {
 };
 
 type PlayfieldAssetRecord = {
+  playfieldViews?: Array<{ id: string; label: string; path: string }>;
   playfieldAssetId: number;
   practiceIdentity: string;
   sourceOpdbMachineId: string;
@@ -291,6 +292,7 @@ export type OfficialBackglassArtwork = {
 };
 
 type BackglassAssetRecord = {
+  displayFallbackIds?: string[];
   officialAlternates?: OfficialBackglassArtwork[];
   sourceOpdbMachineId: string;
   coveredAliasIds?: string[];
@@ -362,7 +364,7 @@ const PINPROF_OPDB_EXTENSION: MatchPlayOpdbExportRoot = {
   }],
   aliases: [],
 };
-const NON_OWNABLE_OPDB_IDS = new Set(["GZVXY-MyNOq", "Ge1O1-MYeEB"]);
+const NON_OWNABLE_OPDB_IDS = new Set(["GvBPJ-M1rjr", "GZVXY-MyNOq", "Ge1O1-MYeEB"]);
 const PRACTICE_IDENTITY_CURATIONS_PATH = "/pinball/data/practice_identity_curations_v1.json";
 const RULESHEET_ASSETS_PATH = "/pinball/data/rulesheet_assets.json";
 const VIDEO_ASSETS_PATH = "/pinball/data/video_assets.json";
@@ -543,6 +545,7 @@ function looksLikeCatalogVariantSuffix(value: string): boolean {
     || lowered === "se"
     || lowered === "home"
     || lowered === "arcade"
+    || lowered === "special"
     || lowered === "wizard"
     || lowered.includes("anniversary")
     || lowered.includes("limited edition")
@@ -912,6 +915,7 @@ async function loadCanonicalLayers(): Promise<CanonicalLayers> {
     canonicalLayersPromise = (async () => {
       const [
         rawOpdbPayload,
+        catalogFacets,
         practiceIdentityCurationsRaw,
         rulesheetAssetsRaw,
         videoAssetsRaw,
@@ -921,6 +925,9 @@ async function loadCanonicalLayers(): Promise<CanonicalLayers> {
         venueLayoutAssetsRaw,
       ] = await Promise.all([
         fetchPinballJson<MatchPlayOpdbExportRoot>(RAW_OPDB_EXPORT_PATH),
+        fetchPinballJson<{ families: { members: { opdbId: string; imageSourceOpdbId?: string }[] }[] }>(
+          "/pinball/data/catalog_facets_v1.json",
+        ).catch(() => null),
         fetchPinballJson<unknown>(PRACTICE_IDENTITY_CURATIONS_PATH),
         fetchPinballJson<unknown>(RULESHEET_ASSETS_PATH),
         fetchPinballJson<unknown>(VIDEO_ASSETS_PATH),
@@ -936,6 +943,17 @@ async function loadCanonicalLayers(): Promise<CanonicalLayers> {
         curatedPracticeIdentities,
       );
       const machineByOpdbId = new Map(machines.map((machine) => [machine.opdbId, machine] as const));
+      for (const family of catalogFacets?.families ?? []) {
+        for (const member of family.members) {
+          if (!member.imageSourceOpdbId || member.imageSourceOpdbId === member.opdbId) continue;
+          const game = machineByOpdbId.get(member.opdbId);
+          const source = machineByOpdbId.get(member.imageSourceOpdbId);
+          if (game && source && !machineHasPrimaryImage(game) && machineHasPrimaryImage(source)) {
+            game.primaryImageUrl = source.primaryImageUrl;
+            game.primaryImageLargeUrl = source.primaryImageLargeUrl;
+          }
+        }
+      }
       const machinesByPracticeIdentity = groupByKey(machines, (machine) => machine.practiceIdentity);
 
       const rulesheetAssets = parseAssetLayer<RulesheetAssetRecord>(rulesheetAssetsRaw);
@@ -943,7 +961,7 @@ async function loadCanonicalLayers(): Promise<CanonicalLayers> {
       const backglassAssets = parseAssetLayer<BackglassAssetRecord>(backglassAssetsRaw);
       const backglassOverridesByExactId = new Map<string, BackglassAssetRecord>();
       for (const row of backglassAssets) {
-        for (const alias of row.coveredAliasIds ?? []) backglassOverridesByExactId.set(alias, row);
+        for (const alias of [...(row.coveredAliasIds ?? []), ...(row.displayFallbackIds ?? [])]) backglassOverridesByExactId.set(alias, row);
       }
       // An exact edition override outranks another row's shared-art coverage.
       for (const row of backglassAssets) backglassOverridesByExactId.set(row.sourceOpdbMachineId, row);
@@ -1602,10 +1620,14 @@ function buildLibraryGame(
   }));
   const combinePremium = choices.some((item) => item.tier === "Pro") && choices.filter((item) => item.tier === "Prem/LE").length === 1;
   const labels = choices.map((item) => pinProfPlayfieldShortLabel(combinePremium && item.tier === "Prem/LE" ? item.tier : item.edition || item.tier));
-  const pinProfPlayfields = choices.length > 1 ? choices.map((item, index) => ({
-    title: `${labels[index] ? `PP · ${labels[index]}` : "PP"}${labels.filter((label) => label === labels[index]).length > 1 ? ` · ${index + 1}` : ""}`,
+  const namedViews = sourceAssets.flatMap((row) => (row.playfieldViews ?? []).map((view) => ({
+    title: view.label,
+    candidates: dedupeResolvedUrls([resolveLibraryUrl(view.path)]),
+  }))).filter((view) => view.candidates.length);
+  const pinProfPlayfields = choices.length > 1 || namedViews.length ? choices.map((item, index) => ({
+    title: choices.length === 1 ? "PP" : `${labels[index] ? `PP · ${labels[index]}` : "PP"}${labels.filter((label) => label === labels[index]).length > 1 ? ` · ${index + 1}` : ""}`,
     candidates: item.candidates,
-  })) : undefined;
+  })).concat(namedViews) : undefined;
   const gameinfoLocal = gameinfoPathForMachine(machine, layers);
   const layout = source.type === "venue" || source.type === "tournament"
     ? venueLayoutForMachine(source.id, requestedId, machine, layers)
@@ -1923,11 +1945,9 @@ function playfieldSourceLabelForUrl(url: string | null | undefined, game?: Libra
 }
 
 export function cardArtworkCandidates(game: LibraryGame): string[] {
+  const approved = dedupeResolvedUrls([game.backglassThumbnailUrl, ...(game.backglassOverrideUrls ?? []), game.backglassFullscreenUrl]);
   return dedupeResolvedUrls([
-    game.backglassThumbnailUrl,
-    ...(game.backglassOverrideUrls ?? []),
-    resolveLibraryUrl(game.primaryImageLargeUrl),
-    resolveLibraryUrl(game.primaryImageUrl),
+    ...(approved.length ? approved : [resolveLibraryUrl(game.primaryImageLargeUrl), resolveLibraryUrl(game.primaryImageUrl)]),
     resolveLibraryUrl(MISSING_ARTWORK_PATH),
   ]);
 }
@@ -1937,7 +1957,7 @@ export function detailArtworkCandidates(game: LibraryGame): string[] {
 }
 
 export function fullscreenBackglassUrl(game: LibraryGame): string | null {
-  return game.backglassFullscreenUrl ?? resolveLibraryUrl(game.primaryImageLargeUrl) ?? resolveLibraryUrl(game.primaryImageUrl);
+  return game.backglassFullscreenUrl ?? game.backglassOverrideUrls?.[0] ?? game.backglassThumbnailUrl ?? resolveLibraryUrl(game.primaryImageLargeUrl) ?? resolveLibraryUrl(game.primaryImageUrl);
 }
 
 export function gamePlayfieldCandidates(game: LibraryGame): string[] {
