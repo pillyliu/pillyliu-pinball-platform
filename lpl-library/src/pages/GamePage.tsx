@@ -20,7 +20,7 @@ import {
   loadResolvedLibraryData,
   locationBankText,
   manufacturerYearText,
-  preferredRulesheetLink,
+  usesRulesheetReader,
   referenceLinkProvider,
   resolvedPlayfieldOptions,
   rulesheetMarkdownCandidates,
@@ -73,9 +73,11 @@ function shortRulesheetTitle(link: ReferenceLink): string {
   switch (referenceLinkProvider(link)) {
     case "pinprof":
     case "local":
-      return creditedTitle && !["local", "source"].includes(creditedTitle.toLowerCase())
+      return creditedTitle && !["local", "source", "prof", "pinprof"].includes(creditedTitle.toLowerCase())
         ? creditedTitle
         : "Source";
+    case "opdb":
+      return "OPDB";
     case "tf":
       return "TF";
     case "jlp":
@@ -267,7 +269,6 @@ export default function GamePage() {
     }
     return [];
   }, [game]);
-  const primaryRulesheet = useMemo(() => (game ? preferredRulesheetLink(game) : null), [game]);
 
   if (!game) {
     return (
@@ -346,13 +347,13 @@ export default function GamePage() {
               <ResourceRow title="Rulesheet">
                 {rulesheetLinks.length ? (
                   rulesheetLinks.map((link, index) => {
-                    const chipTitle = shortRulesheetTitle(link);
                     const provider = referenceLinkProvider(link);
-                    const embeddedRoute = provider
-                      ? `/rules/${encodeURIComponent(game.routeId)}?source=${encodeURIComponent(provider)}`
-                      : `/rules/${encodeURIComponent(game.routeId)}`;
-                    const useEmbeddedRoute = Boolean(provider) || (hasLocalRulesheet && primaryRulesheet?.url === link.url);
-                    if (useEmbeddedRoute) {
+                    const siblings = rulesheetLinks.filter(item => referenceLinkProvider(item) === provider);
+                    const chipTitle = shortRulesheetTitle(link) + (siblings.length > 1 ? ` ${siblings.indexOf(link) + 1}` : "");
+                    if (usesRulesheetReader(link)) {
+                      const params = new URLSearchParams({ source: provider ?? "local" });
+                      if (siblings.length > 1) params.set("sheet", link.url);
+                      const embeddedRoute = `/rules/${encodeURIComponent(game.routeId)}?${params}`;
                       return (
                         <Link
                           key={`${chipTitle}-${link.url ?? index}`}

@@ -1,3 +1,4 @@
+import { primerUrl } from "../../../shared/ui/pinballPrimer";
 import { fetchPinballJson } from "../../../shared/ui/pinballCache";
 import {
   brokerFetchPinballMapRoster,
@@ -11,6 +12,7 @@ export type ReferenceLink = {
   provider: string | null;
   localPath: string | null;
   legacyUrls?: string[];
+  sourceUrl?: string | null;
 };
 
 export type LibrarySourceType = "venue" | "category" | "manufacturer" | "tournament";
@@ -315,55 +317,6 @@ type CanonicalLayers = {
 };
 
 const RAW_OPDB_EXPORT_PATH = "/pinball/data/latest-opdb.json";
-const PINPROF_OPDB_EXTENSION: MatchPlayOpdbExportRoot = {
-  machineGroups: [{
-    opdbId: "G900001",
-    isMachineGroup: true,
-    name: "PinProf: The Final Exam",
-    commonName: "PinProf: The Final Exam",
-    shortname: "PinProf",
-    year: "1982",
-    manufacturer: null,
-    images: [],
-  }],
-  machines: [{
-    opdbId: "G900001-1",
-    isMachine: true,
-    physicalMachine: 1,
-    name: "PinProf: The Final Exam",
-    commonName: "PinProf: The Final Exam",
-    shortname: "PinProf",
-    manufactureDate: "1982-09-03",
-    manufacturer: {
-      manufacturerId: 9001,
-      name: "PinProf Labs",
-      fullName: "PinProf Labs",
-    },
-    type: "ss",
-    display: "alphanumeric",
-    images: [
-      {
-        title: "Backglass",
-        primary: true,
-        type: "backglass",
-        urls: {
-          medium: "/pinball/images/backglasses/G900001-1-backglass.webp",
-          large: "/pinball/images/backglasses/G900001-1-backglass.webp",
-        },
-      },
-      {
-        title: "Playfield",
-        primary: true,
-        type: "playfield",
-        urls: {
-          medium: "/pinball/images/playfields/G900001-1-playfield.webp",
-          large: "/pinball/images/playfields/G900001-1-playfield.webp",
-        },
-      },
-    ],
-  }],
-  aliases: [],
-};
 const NON_OWNABLE_OPDB_IDS = new Set(["GvBPJ-M1rjr", "GZVXY-MyNOq", "Ge1O1-MYeEB"]);
 const PRACTICE_IDENTITY_CURATIONS_PATH = "/pinball/data/practice_identity_curations_v1.json";
 const RULESHEET_ASSETS_PATH = "/pinball/data/rulesheet_assets.json";
@@ -793,23 +746,9 @@ export function parseMatchPlayOpdbExport(
   }
   const machines: MachineRecord[] = [];
   const manufacturerBuckets = new Map<string, RawManufacturerSummary & { groupKeys: Set<string> }>();
-  const decodedGroups = Array.isArray(payload.machineGroups) ? payload.machineGroups : [];
-  const decodedRows = [
-    ...(Array.isArray(payload.machines) ? payload.machines : []),
-    ...(Array.isArray(payload.aliases) ? payload.aliases : []),
-  ];
-  const decodedIDs = new Set(decodedRows.map((row) => normalizedOptionalString(row.opdbId)).filter(Boolean));
-  const decodedGroupIDs = new Set(decodedGroups.map((row) => normalizedOptionalString(row.opdbId)).filter(Boolean));
-  const rows = [
-    ...decodedRows,
-    ...(PINPROF_OPDB_EXTENSION.machines ?? []).filter((row) => !decodedIDs.has(normalizedOptionalString(row.opdbId))),
-    ...(PINPROF_OPDB_EXTENSION.aliases ?? []).filter((row) => !decodedIDs.has(normalizedOptionalString(row.opdbId))),
-  ];
+  const rows = [...payload.machines, ...payload.aliases];
   const machineGroups = new Map<string, RawOpdbRow>();
-  for (const row of [
-    ...decodedGroups,
-    ...(PINPROF_OPDB_EXTENSION.machineGroups ?? []).filter((group) => !decodedGroupIDs.has(normalizedOptionalString(group.opdbId))),
-  ]) {
+  for (const row of payload.machineGroups) {
     const groupId = normalizedOptionalString(row.opdbId);
     if (groupId) machineGroups.set(groupId, row);
   }
@@ -1313,12 +1252,13 @@ async function repairImportedSources(records: ImportedSourceRecord[]): Promise<I
 }
 
 function rulesheetPreferenceOrder(link: ReferenceLink): number {
+  if (link.localPath) return 0;
   const provider = referenceLinkProvider(link);
   switch (provider) {
     case "local":
       return 0;
     case "jlp":
-      return 9;
+      return 10;
     case "prs":
       return 2;
     case "tf":
@@ -1331,106 +1271,83 @@ function rulesheetPreferenceOrder(link: ReferenceLink): number {
       return 6;
     case "pp":
       return 7;
-    default:
+    case "opdb":
       return 8;
+    default:
+      return 9;
   }
 }
 
-function rulesheetMergeKey(link: ReferenceLink): string {
-  const localPath = normalizeLibraryCachePath(link.localPath);
-  if (localPath) return `local::${localPath.toLowerCase()}`;
-  const url = normalizedOptionalString(link.url);
-  if (url) return `url::${url.toLowerCase()}`;
-  return `fallback::${(link.provider ?? "").toLowerCase()}::${link.label.toLowerCase()}`;
-}
+const noPracticeFallback = new Set(["G48ZN-MQ56q", "GRveZ-M4oyo"]);
 
-function mergeRulesheetReferences(...groups: ReferenceLink[][]): ReferenceLink[] {
-  const out: ReferenceLink[] = [];
-  const seen = new Set<string>();
-  for (const group of groups) {
-    const sorted = [...group].sort((left, right) => rulesheetPreferenceOrder(left) - rulesheetPreferenceOrder(right));
-    for (const link of sorted) {
-      const key = rulesheetMergeKey(link);
+type SheetRow = Pick<RulesheetAssetRecord, "provider" | "label" | "url" | "sourceUrl" | "localPath" | "priority" | "isActive" | "isHidden">;
+
+export function rulesheetLinksForMachine(
+  requestedId: string,
+  machine: Pick<MachineRecord, "opdbId" | "practiceIdentity">,
+  byId: ReadonlyMap<string, SheetRow[]>,
+): { localPath: string | null; links: ReferenceLink[] } {
+  // As in the native catalogs, the first matching identity owns the entire list.
+  const ids = new Set<string>();
+  if (requestedId.includes("-")) ids.add(requestedId);
+  if (!noPracticeFallback.has(requestedId)) {
+    ids.add(machine.opdbId);
+    if (!noPracticeFallback.has(machine.opdbId)) ids.add(machine.practiceIdentity);
+  }
+  for (const id of ids) {
+    const rows = (byId.get(id) ?? []).filter(row => !row.isHidden);
+    const active = rows.filter(row => row.isActive).sort((a, b) => a.priority - b.priority);
+    if (!active.length) continue;
+    const legacyUrls = [...new Set(rows.filter(row => row.provider.trim().toLowerCase() === "tf")
+      .map(row => normalizedOptionalString(row.url)).filter((url): url is string => !!url))].sort();
+    const local = active.find(row => normalizeLibraryCachePath(row.localPath));
+    const localPath = normalizeLibraryCachePath(local?.localPath);
+    const localName = localPath?.split("/").pop()?.toLowerCase();
+    const links: ReferenceLink[] = [];
+    if (local && localPath) {
+      links.push({ label: local.label, provider: "local", localPath, url: "", sourceUrl: local.sourceUrl });
+    }
+    const seen = new Set<string>();
+    for (const row of active) {
+      const url = normalizedOptionalString(row.url);
+      if (!url || !/^https?:\/\//i.test(url)) continue;
+      const provider = referenceLinkProvider({ ...row, url });
+      if (localPath && (provider === "pinprof" || provider === "local"
+        || /\/pinball\/rulesheets\/|-rulesheet\.md(?:[?#]|$)|\/rules\/.*[?&]source=local/i.test(url)
+        || url.split(/[?#]/)[0].split("/").pop()?.toLowerCase() === localName)) continue;
+      const destination = primerUrl(url);
+      const key = provider === "pp" ? destination : destination.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push(link);
-    }
-  }
-  return out.sort((left, right) => {
-    const orderCompare = rulesheetPreferenceOrder(left) - rulesheetPreferenceOrder(right);
-    if (orderCompare) return orderCompare;
-    return left.label.localeCompare(right.label, undefined, { sensitivity: "base" });
-  });
-}
-
-function collapseDisplayedRulesheetReferences(links: ReferenceLink[]): ReferenceLink[] {
-  const hasCommunityRulesheet = links.some((link) => ["tf", "prs"].includes(referenceLinkProvider(link) ?? ""));
-  if (!hasCommunityRulesheet) return links;
-  return links.filter((link) => {
-    const provider = referenceLinkProvider(link);
-    const hasLocalPath = Boolean(normalizeLibraryCachePath(link.localPath));
-    const hasUrl = Boolean(normalizedOptionalString(link.url));
-    return !(provider === "pinprof" && hasLocalPath && !hasUrl);
-  });
-}
-
-function rulesheetLinksForMachine(machine: MachineRecord, layers: CanonicalLayers): { localPath: string | null; links: ReferenceLink[] } {
-  const linksByCandidate: ReferenceLink[][] = [];
-  let localPath: string | null = null;
-
-  for (const candidateId of [machine.practiceIdentity]) {
-    const allCandidateRows = layers.rulesheetAssetsByOpdbId.get(candidateId) ?? [];
-    const legacyTiltUrls = allCandidateRows
-      .filter((row) => !row.isHidden && referenceLinkProvider({
-        label: row.label,
-        url: row.url ?? row.sourceUrl ?? "",
-        provider: row.provider,
-        localPath: row.localPath,
-      }) === "tf")
-      .map((row) => normalizedOptionalString(row.url ?? row.sourceUrl))
-      .filter((url, index, urls): url is string => Boolean(url) && urls.indexOf(url) === index)
-      .sort();
-    const candidateRows = allCandidateRows
-      .filter((row) => row.isActive && !row.isHidden)
-      .sort((left, right) => {
-        if (left.priority !== right.priority) return left.priority - right.priority;
-        return left.rulesheetAssetId - right.rulesheetAssetId;
+      links.push({
+        label: row.label || "Rulesheet", provider, url: destination, localPath: null,
+        sourceUrl: provider === "papa" ? row.sourceUrl : null,
+        legacyUrls: provider === "prs" ? legacyUrls : [],
       });
-    if (!candidateRows.length) continue;
-
-    if (!localPath) {
-      const localRow = candidateRows.find((row) => normalizedOptionalString(row.localPath));
-      if (localRow) localPath = normalizeLibraryCachePath(localRow.localPath);
     }
-
-    linksByCandidate.push(candidateRows.flatMap((row): ReferenceLink[] => {
-      const url = normalizedOptionalString(row.url);
-      const localCandidate = normalizeLibraryCachePath(row.localPath);
-      if (!url) {
-        if (localCandidate) {
-          return [{ label: row.label || "Local", url: "", provider: row.provider, localPath: localCandidate }];
-        }
-        return [];
-      }
-      return [{
-        label: row.label || "Rulesheet",
-        url,
-        provider: normalizedOptionalString(row.provider),
-        localPath: localCandidate,
-        legacyUrls: referenceLinkProvider({
-          label: row.label,
-          url,
-          provider: row.provider,
-          localPath: localCandidate,
-        }) === "prs" ? legacyTiltUrls : [],
-      }];
-    }));
+    links.sort((a, b) => rulesheetPreferenceOrder(a) - rulesheetPreferenceOrder(b)
+      || a.label.localeCompare(b.label, undefined, { sensitivity: "base" })
+      || a.url.toLowerCase().localeCompare(b.url.toLowerCase()));
+    return { localPath, links };
   }
+  return { localPath: null, links: [] };
+}
 
-  return {
-    localPath,
-    links: collapseDisplayedRulesheetReferences(mergeRulesheetReferences(...linksByCandidate)),
-  };
+export function usesRulesheetReader(link: ReferenceLink): boolean {
+  return !!link.localPath || (["prs", "tf", "jlp", "pp", "bob", "papa"].includes(referenceLinkProvider(link) ?? "")
+    && !/pinballnews\.com|\.pdf(?:[?#]|$)/i.test(link.url));
+}
+
+export function selectedRulesheetLink(game: LibraryGame, source: string | null, sheet: string | null) {
+  if (!source) return preferredRulesheetLink(game);
+  const provider = referenceLinkProvider({ label: "", provider: source, url: "", localPath: null });
+  const destination = sheet ? primerUrl(sheet) : null;
+  const match = game.rulesheetLinks.find(link => referenceLinkProvider(link) === provider
+    && (!destination || link.url === destination));
+  if (match || sheet) return match ?? null;
+  if (provider === "pinprof") return game.rulesheetLinks.find(link => link.localPath) ?? null;
+  if (provider === "tf") return game.rulesheetLinks.find(link => referenceLinkProvider(link) === "prs" && link.legacyUrls?.length) ?? null;
+  return null;
 }
 
 function videoProviderOrder(provider: string | null | undefined): number {
@@ -1605,7 +1522,7 @@ function buildLibraryGame(
   requestedMachineId?: string | null,
 ): LibraryGame {
   const requestedId = normalizedOptionalString(requestedMachineId) ?? machine.opdbId;
-  const rulesheets = rulesheetLinksForMachine(machine, layers);
+  const rulesheets = rulesheetLinksForMachine(requestedId, machine, layers.rulesheetAssetsByOpdbId);
   const videos = videosForMachine(machine, layers);
   const backglassOverride = layers.backglassOverridesByExactId.get(machine.opdbId);
   const playfieldAsset = playfieldAssetForMachine(machine, layers);
@@ -2038,8 +1955,9 @@ export function referenceLinkProvider(link: ReferenceLink | null | undefined): s
   if (!link) return null;
   const explicit = normalizedOptionalString(link.provider)?.toLowerCase();
   if (["pinballrulesheets", "pinball_rulesheets", "prs"].includes(explicit ?? "")) return "prs";
-  if (["pinballcards", "pinball_cards", "jlp"].includes(explicit ?? "")) return "jlp";
-  if (explicit) return explicit;
+  if (["pinballcards", "pinball_cards", "jlppinballcards", "jlp"].includes(explicit ?? "")) return "jlp";
+  if (explicit === "prof") return "pinprof";
+  if (explicit && ["pp", "papa", "bob", "tf", "pinprof", "local"].includes(explicit)) return explicit;
   const label = link.label.toLowerCase();
   const url = normalizedOptionalString(link.url)?.toLowerCase() ?? "";
   let host = "";
@@ -2051,20 +1969,16 @@ export function referenceLinkProvider(link: ReferenceLink | null | undefined): s
   if (label.includes("(tf)") || url.includes("tiltforums.com")) return "tf";
   if (label.includes("(prs)") || label.includes("pinball rule sheets") || host === "pinballrulesheets.com" || host === "www.pinballrulesheets.com") return "prs";
   if (label.includes("(jlp)") || label.includes("jlp pinball card") || host === "pinballcards.net" || host === "www.pinballcards.net") return "jlp";
-  if (label.includes("(pp)") || url.includes("pinballprimer.github.io") || url.includes("pinballprimer.com")) return "pp";
-  if (label.includes("(papa)") || url.includes("pinball.org")) return "papa";
+  if (label.includes("(pp)") || ["pinballprimer.github.io", "pinballprimer.org", "www.pinballprimer.org", "pinballprimer.com", "www.pinballprimer.com"].includes(host)) return "pp";
+  if (label.includes("(papa)") || url.includes("pinball.org") || host.endsWith("replayfoundation.org")) return "papa";
   if (label.includes("(bob)") || url.includes("silverballmania.com") || url.includes("flippers.be") || url.includes("bobs")) return "bob";
   if (url.includes("pinprof.com") || url.includes("pillyliu.com")) return "pinprof";
   if (label.includes("(local)") || label.includes("(source)")) return "local";
-  return null;
+  return explicit ?? null;
 }
 
 export function preferredRulesheetLink(game: LibraryGame): ReferenceLink | null {
   const links = game.rulesheetLinks;
-  const preferredPrs = links.find((link) => referenceLinkProvider(link) === "prs");
-  if (preferredPrs) return preferredPrs;
-  const preferredTf = links.find((link) => referenceLinkProvider(link) === "tf");
-  if (preferredTf) return preferredTf;
   return [...links].sort((a, b) => rulesheetPreferenceOrder(a) - rulesheetPreferenceOrder(b))[0] ?? (game.rulesheetUrl
     ? { label: "Rulesheet", url: game.rulesheetUrl, provider: null, localPath: null }
     : null);

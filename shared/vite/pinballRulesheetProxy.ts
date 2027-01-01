@@ -1,3 +1,4 @@
+import { primerUrl } from "../ui/pinballPrimer";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 type SupportedProvider = "tf" | "prs" | "jlp" | "pp" | "papa" | "bob";
@@ -25,7 +26,7 @@ function normalizeProvider(value: string | null): SupportedProvider | null {
   if (provider === "pinballrulesheets" || provider === "pinball_rulesheets" || provider === "prs") {
     return "prs";
   }
-  if (provider === "pinballcards" || provider === "pinball_cards" || provider === "jlp") {
+  if (provider === "pinballcards" || provider === "pinball_cards" || provider === "jlppinballcards" || provider === "jlp") {
     return "jlp";
   }
   if (provider === "tf" || provider === "pp" || provider === "papa" || provider === "bob") {
@@ -43,9 +44,9 @@ function allowedHosts(provider: SupportedProvider): string[] {
     case "jlp":
       return ["pinballcards.net", "www.pinballcards.net"];
     case "pp":
-      return ["pinballprimer.github.io", "pinballprimer.com", "www.pinballprimer.com"];
+      return ["pinballprimer.org", "www.pinballprimer.org", "pinballprimer.com", "www.pinballprimer.com"];
     case "papa":
-      return ["pinball.org", "www.pinball.org"];
+      return ["pinball.org", "www.pinball.org", "replayfoundation.org", "www.replayfoundation.org"];
     case "bob":
       return ["rules.silverballmania.com", "silverballmania.com", "www.silverballmania.com", "flippers.be", "www.flippers.be"];
     default:
@@ -81,12 +82,13 @@ async function papaOriginalPage(deliveryUrl: string): Promise<string | null> {
 
 function validateProviderUrl(provider: SupportedProvider, rawUrl: string): string | null {
   try {
-    const parsed = new URL(rawUrl);
+    const parsed = new URL(provider === "pp" ? primerUrl(rawUrl) : rawUrl);
+    if (!["https:", "http:"].includes(parsed.protocol) || parsed.username || parsed.password || parsed.port) return null;
     const host = parsed.hostname.toLowerCase();
     if (provider === "papa" && host === "data.pinprof.com") {
       return isPapaMirrorUrl(parsed) ? parsed.toString() : null;
     }
-    return allowedHosts(provider).some((suffix) => host === suffix || (!["prs", "jlp"].includes(provider) && host.endsWith(`.${suffix}`)))
+    return allowedHosts(provider).some((suffix) => host === suffix || (!["prs", "jlp", "pp"].includes(provider) && host.endsWith(`.${suffix}`)))
       ? parsed.toString()
       : null;
   } catch {
@@ -508,7 +510,7 @@ async function renderRulesheet(
   const originalPage = provider === "papa" ? await papaOriginalPage(rawUrl) : null;
   return {
     body: `${attributionHtml(provider, originalPage ?? fetched.finalUrl, null)}\n\n<div class="pinball-rulesheet remote-rulesheet legacy-rulesheet">\n${body}\n</div>`,
-    sourceUrl: fetched.finalUrl,
+    sourceUrl: originalPage ?? fetched.finalUrl,
   };
 }
 

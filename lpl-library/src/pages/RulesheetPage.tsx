@@ -1,3 +1,4 @@
+import { primerUrl } from "../../../shared/ui/pinballPrimer";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import ReactMarkdown from "react-markdown";
@@ -12,9 +13,9 @@ import {
   type LibraryGame,
   findLibraryGame,
   loadResolvedLibraryData,
-  preferredRulesheetLink,
+  selectedRulesheetLink,
+  usesRulesheetReader,
   referenceLinkProvider,
-  rulesheetMarkdownCandidates,
   rulesheetMarkdownCandidatesForLink,
 } from "../lib/libraryData";
 
@@ -23,16 +24,28 @@ async function fetchLiveRulesheet(provider: string, url: string, legacyUrl: stri
   // Refresh cached adapted cards when the reader's attribution contract changes.
   if (provider === "jlp") params.set("renderer", "jlp-v2");
   if (legacyUrl) params.set("legacy_url", legacyUrl);
-  const endpoint = `/pinball/api/rulesheet.php?${params.toString()}`;
-  const response = await fetch(endpoint, { headers: { Accept: "application/json" } });
-  if (!response.ok) {
-    throw new Error(`Live rulesheet request failed (${response.status})`);
+  async function read(cache: RequestCache) {
+    const response = await fetch(`/pinball/api/rulesheet.php?${params}`, {
+      headers: { Accept: "application/json" }, mode: "same-origin", cache,
+    });
+    if (!response.ok) throw new Error(`Live rulesheet request failed (${response.status})`);
+    const payload = await response.json() as { body?: unknown };
+    if (typeof payload.body !== "string" || !payload.body.trim()) throw new Error("Empty rulesheet");
+    return payload.body;
   }
-  const payload = await response.json() as { body?: unknown };
-  if (typeof payload.body !== "string" || !payload.body.trim()) {
-    throw new Error("Live rulesheet response was empty");
+  try {
+    return await read("default");
+  } catch {
+    // Never make a network request to a retired host.
+    try {
+      return await read("only-if-cached");
+    } catch (error) {
+      const legacy = provider === "pp" ? primerUrl(url, true) : url;
+      if (legacy === url) throw error;
+      params.set("url", legacy);
+      return read("only-if-cached");
+    }
   }
-  return payload.body;
 }
 
 function rebaseRelativeUrl(value: string, baseUrl: string): string {
@@ -263,35 +276,28 @@ export default function RulesheetPage() {
     };
   }, [gameId]);
 
+  const requestedSource = searchParams.get("source")?.trim().toLowerCase() ?? null;
+  const sheet = searchParams.get("sheet");
+  const selectedRulesheet = useMemo(() => game ? selectedRulesheetLink(game, requestedSource, sheet) : null,
+    [game, requestedSource, sheet]);
+  const selectedProvider = referenceLinkProvider(selectedRulesheet);
+  const stateKey = JSON.stringify([gameId, game?.routeId, requestedSource, sheet, selectedRulesheet?.url]);
+
   useEffect(() => {
-    if (!gameId) return;
-    if (resolveStatus === "loading") return;
-    const requestedSource = searchParams.get("source")?.trim().toLowerCase() ?? null;
-    const key = `${game?.routeId ?? gameId}::${requestedSource ?? "default"}`;
-    const selectedRulesheet = game
-      ? requestedSource
-        ? game.rulesheetLinks.find((link) => referenceLinkProvider(link) === requestedSource)
-          ?? (requestedSource === "local" && game.rulesheetLocal
-            ? { label: "Rulesheet", url: "", provider: "local", localPath: null }
-            : null)
-        : preferredRulesheetLink(game)
-      : null;
-    const candidates = game
-      ? requestedSource
-        ? rulesheetMarkdownCandidatesForLink(game, selectedRulesheet)
-        : rulesheetMarkdownCandidates(game)
-      : [];
-    const selectedProvider = selectedRulesheet ? referenceLinkProvider(selectedRulesheet) : null;
+    if (resolveStatus !== "done") return;
+    const key = stateKey;
+    const candidates = game && selectedRulesheet ? rulesheetMarkdownCandidatesForLink(game, selectedRulesheet) : [];
 
     let cancelled = false;
     const load = async () => {
       for (const candidate of candidates) {
         try {
-          const text = await fetchPinballText(candidate);
+          const text = normalizeRulesheet(await fetchPinballText(candidate));
+          if (!text) continue;
           if (cancelled) return;
           setRulesheetState({
             key,
-            md: text ? normalizeRulesheet(text) : null,
+            md: text,
             status: "loaded",
           });
           return;
@@ -299,7 +305,7 @@ export default function RulesheetPage() {
           // try next candidate
         }
       }
-      if (selectedRulesheet?.url && selectedProvider && selectedProvider !== "local") {
+      if (selectedRulesheet?.url && selectedProvider && usesRulesheetReader(selectedRulesheet)) {
         try {
           const text = await fetchLiveRulesheet(
             selectedProvider,
@@ -335,7 +341,7 @@ export default function RulesheetPage() {
     return () => {
       cancelled = true;
     };
-  }, [game, resolveStatus, searchParams, gameId]);
+  }, [game, resolveStatus, selectedRulesheet, selectedProvider, stateKey]);
 
   useEffect(() => {
     if (!rulesheetState.md || !window.location.hash) return;
@@ -376,17 +382,11 @@ export default function RulesheetPage() {
     };
   }, []);
 
-  const requestedSource = searchParams.get("source")?.trim().toLowerCase() ?? null;
-  const stateKey = `${game?.routeId ?? gameId ?? ""}::${requestedSource ?? "default"}`;
-  const loading = stateKey ? rulesheetState.key !== stateKey : false;
-  const md = rulesheetState.key === stateKey ? rulesheetState.md : null;
-  const externalRulesheet = useMemo(() => {
-    if (!game) return null;
-    if (!requestedSource) return preferredRulesheetLink(game);
-    return game.rulesheetLinks.find((link) => referenceLinkProvider(link) === requestedSource)
-      ?? preferredRulesheetLink(game);
-  }, [game, requestedSource]);
-  const isJlpRulesheet = referenceLinkProvider(externalRulesheet) === "jlp";
+  const loading = resolveStatus !== "done" || rulesheetState.key !== stateKey;
+  const md = loading ? null : rulesheetState.md;
+  const isJlpRulesheet = selectedProvider === "jlp";
+  const original = selectedRulesheet?.sourceUrl;
+  const fallbackUrl = selectedRulesheet?.url || original;
 
   useEffect(() => {
     setJlpLegendOpen(false);
@@ -410,6 +410,12 @@ export default function RulesheetPage() {
             <div className="text-sm text-neutral-400">Loading rulesheet…</div>
           ) : md ? (
             <div ref={rulesheetContentRef} className="rulesheet-rich-content prose prose-invert max-w-none break-words">
+              {selectedRulesheet?.localPath && !md.includes("rulesheet-attribution") && (
+                <small className="rulesheet-attribution">
+                  {selectedRulesheet.label}
+                  {original && /^https?:\/\//i.test(original) && <> · <a href={original} target="_blank" rel="noreferrer">Original page</a></>}
+                </small>
+              )}
               <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
                 rehypePlugins={[[rehypeRaw], [rehypeSanitize, sanitizeSchema]]}
@@ -427,23 +433,28 @@ export default function RulesheetPage() {
                 {md}
               </ReactMarkdown>
             </div>
-          ) : externalRulesheet?.url ? (
+          ) : fallbackUrl && /^https?:\/\//i.test(fallbackUrl) ? (
             <div className="space-y-3">
               <div className="text-sm text-neutral-300">
-                No local markdown rulesheet is available for this game.
+                {selectedRulesheet && usesRulesheetReader(selectedRulesheet)
+                  ? "This rulesheet couldn’t load in the reader."
+                  : "This rulesheet opens on the source website."}
               </div>
               <a
                 className="inline-flex rounded-xl bg-neutral-800 px-4 py-2 text-sm text-neutral-100 hover:bg-neutral-700"
-                href={externalRulesheet.url}
+                href={fallbackUrl}
                 target="_blank"
                 rel="noreferrer"
               >
-                Open {externalRulesheet.label}
+                Open {selectedRulesheet?.label}
               </a>
+              {original && original !== fallbackUrl && /^https?:\/\//i.test(original) && (
+                <a className="ml-3 underline" href={original} target="_blank" rel="noreferrer">Original page</a>
+              )}
             </div>
           ) : (
             <div className="text-sm text-neutral-400">
-              {resolveStatus === "loading" ? "Loading rulesheet…" : "No rulesheet available."}
+              No rulesheet available.
             </div>
           )}
         </Panel>

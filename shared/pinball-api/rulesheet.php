@@ -12,6 +12,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
 
 function json_error(int $status, string $message): never
 {
+    header('Cache-Control: no-store');
     http_response_code($status);
     echo json_encode(['error' => $message], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     exit;
@@ -37,7 +38,7 @@ function normalize_provider(?string $value): ?string
     if (in_array($provider, ['pinballrulesheets', 'pinball_rulesheets', 'prs'], true)) {
         return 'prs';
     }
-    if (in_array($provider, ['pinballcards', 'pinball_cards', 'jlp'], true)) {
+    if (in_array($provider, ['pinballcards', 'pinball_cards', 'jlppinballcards', 'jlp'], true)) {
         return 'jlp';
     }
     return in_array($provider, ['tf', 'pp', 'papa', 'bob'], true) ? $provider : null;
@@ -82,28 +83,34 @@ function validate_provider_url(string $provider, string $rawUrl): ?string
         return null;
     }
     $host = strtolower((string) parse_url($rawUrl, PHP_URL_HOST));
-    if ($host === '') {
+    $parts = parse_url($rawUrl);
+    if ($host === '' || !in_array(strtolower($parts['scheme'] ?? ''), ['http', 'https'], true)
+        || isset($parts['user']) || isset($parts['pass']) || isset($parts['port'])) {
         return null;
     }
     if ($provider === 'papa' && $host === 'data.pinprof.com') {
         return is_papa_mirror_url($rawUrl) ? $rawUrl : null;
     }
 
+    if ($provider === 'pp' && in_array($host, ['pinballprimer.github.io', 'pinballprimer.org', 'www.pinballprimer.org'], true)) {
+        return preg_replace('~^https?://[^/?#]+~i', 'https://pinballprimer.org', $rawUrl);
+    }
+
     $allowed = match ($provider) {
         'tf' => ['tiltforums.com', 'www.tiltforums.com'],
         'prs' => ['pinballrulesheets.com', 'www.pinballrulesheets.com'],
         'jlp' => ['pinballcards.net', 'www.pinballcards.net'],
-        'pp' => ['pinballprimer.github.io', 'pinballprimer.com', 'www.pinballprimer.com'],
-        'papa' => ['pinball.org', 'www.pinball.org'],
+        'pp' => ['pinballprimer.com', 'www.pinballprimer.com'],
+        'papa' => ['pinball.org', 'www.pinball.org', 'replayfoundation.org', 'www.replayfoundation.org'],
         'bob' => ['rules.silverballmania.com', 'silverballmania.com', 'www.silverballmania.com', 'flippers.be', 'www.flippers.be'],
         default => [],
     };
 
     foreach ($allowed as $suffix) {
-        if (in_array($provider, ['prs', 'jlp'], true) && $host === $suffix) {
+        if (in_array($provider, ['prs', 'jlp', 'pp'], true) && $host === $suffix) {
             return $rawUrl;
         }
-        if (in_array($provider, ['prs', 'jlp'], true)) {
+        if (in_array($provider, ['prs', 'jlp', 'pp'], true)) {
             continue;
         }
         if ($host === $suffix || str_ends_with($host, '.' . $suffix)) {
@@ -145,14 +152,12 @@ function http_fetch(string $url): array
     $body = curl_exec($ch);
     if ($body === false) {
         $message = curl_error($ch);
-        curl_close($ch);
         json_error(502, 'Remote fetch failed: ' . $message);
     }
 
     $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
     $finalUrl = (string) curl_getinfo($ch, CURLINFO_EFFECTIVE_URL);
     $mimeType = (string) curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
-    curl_close($ch);
 
     if ($status < 200 || $status >= 300) {
         json_error(502, 'Remote fetch failed with status ' . $status);
@@ -612,7 +617,7 @@ function render_rulesheet(string $provider, string $rawUrl, ?string $legacyTiltU
             '<div class="pinball-rulesheet remote-rulesheet legacy-rulesheet">' . "\n" .
             $body . "\n" .
             '</div>',
-        'source_url' => $fetched['final_url'],
+        'source_url' => $originalPage ?? $fetched['final_url'],
     ];
 }
 
@@ -629,10 +634,10 @@ if ($validatedUrl === null) {
     json_error(400, 'URL is not allowed for provider');
 }
 
+$rendered = render_rulesheet($provider, $validatedUrl, $legacyTiltUrl);
 $ttl = $provider === 'tf' ? 300 : 3600;
 header('Cache-Control: public, max-age=' . $ttl);
 
-$rendered = render_rulesheet($provider, $validatedUrl, $legacyTiltUrl);
 echo json_encode([
     'provider' => $provider,
     'url' => $validatedUrl,
